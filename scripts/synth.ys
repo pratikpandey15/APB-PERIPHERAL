@@ -1,0 +1,40 @@
+#===============================================================================
+# Yosys Synthesis Script for AMBA APB4 Peripheral Controller
+# Target : Generic ASIC / Standard Cell Gate-Level Mapping + Structural Check
+#===============================================================================
+
+# Read all synthesizable SystemVerilog RTL sources
+read_verilog -sv rtl/apb_slave_if.sv
+read_verilog -sv rtl/apb_addr_decoder.sv
+read_verilog -sv rtl/apb_write_ctrl.sv
+read_verilog -sv rtl/apb_resp_gen.sv
+read_verilog -sv rtl/apb_reg_bank.sv
+read_verilog -sv rtl/apb_rdata_mux.sv
+read_verilog -sv rtl/apb_peripheral_top.sv
+
+# Elaborate hierarchy and verify top-level module
+hierarchy -check -top apb_peripheral_top
+
+# High-level synthesis & FSM/memory optimization
+proc
+opt
+fsm
+opt
+memory
+opt
+
+# Structural verification (asserts no combinational loops, latches, or undriven nets)
+check -assert
+
+# Technology mapping to generic standard cells & ABC logic optimization
+techmap
+opt
+abc -g AND,OR,XOR,MUX,NAND,NOR,XNOR
+opt_clean -purge
+
+# Print final synthesis statistics
+stat
+
+# Export synthesized gate-level Verilog and JSON netlists
+write_verilog -noattr build/apb_peripheral_netlist.v
+write_json build/apb_peripheral_netlist.json

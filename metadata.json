@@ -1,0 +1,6 @@
+{
+  "name": "AMBA APB4 Peripheral Controller",
+  "description": "Synthesizable, verified AMBA APB4 slave peripheral controller RTL repository, verification reports, and one-click GitHub export hub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
