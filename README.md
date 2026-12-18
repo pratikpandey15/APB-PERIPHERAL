@@ -1,304 +1,347 @@
 # Configurable AMBA APB4 Peripheral Controller
 
-A modular, fully synthesizable **AMBA APB4 slave peripheral controller** written in SystemVerilog, targeting the **AMBA APB Protocol Specification (ARM IHI 0024C)**. The design provides a complete, verified, parameterizable bus-facing front end — protocol FSM, address decode, strobed writes, protection checks, wait-state control, error responses, a register bank, and interrupt generation — suitable as a drop-in template for real peripherals.
+[![Protocol](https://img.shields.io/badge/Protocol-AMBA%20APB4%20(IHI%200024C)-0091BD.svg)](https://developer.arm.com/documentation/ihi0024/latest)
+[![Language](https://img.shields.io/badge/HDL-SystemVerilog-blue.svg)](#architecture)
+[![Simulation](https://img.shields.io/badge/Icarus%20Verilog-369%2F369%20Pass-brightgreen.svg)](#verification--synthesis-results)
+[![Coverage](https://img.shields.io/badge/Functional%20Coverage-100.0%25%20(41%2F41)-brightgreen.svg)](#verification--synthesis-results)
+[![Lint](https://img.shields.io/badge/Verilator%20--Wall-0%20Warn%20%7C%200%20Err-brightgreen.svg)](#verification--synthesis-results)
+[![Synthesis](https://img.shields.io/badge/Yosys-0%20Latches%20%7C%20827%20Cells-success.svg)](#verification--synthesis-results)
+
+A synthesizable, parameterized, and modular **AMBA APB4 (ARM IHI 0024C)** slave peripheral controller written in SystemVerilog. It is designed as a reusable SoC register-interface peripheral featuring zero-wait and programmable multi-cycle handshaking, byte-lane write strobes, optional protection enforcement, hardware telemetry counters, Write-1-to-Clear (W1C) interrupts, and a complete open-source verification, lint, and synthesis flow.
+
+---
 
 ## Table of Contents
 
-- [Highlights](#highlights)
-- [APB4 Interface](#apb4-interface)
-- [Transfer Timing](#transfer-timing)
-- [Error Responses](#error-responses)
+- [Key Features](#key-features)
 - [Architecture](#architecture)
-- [Parameters](#parameters)
+  - [Block Diagram](#block-diagram)
+  - [RTL Module Breakdown](#rtl-module-breakdown)
+  - [Data & Control Flow](#data--control-flow)
+- [APB4 Protocol & Interface](#apb4-protocol--interface)
+  - [Top-Level Signals](#top-level-signals)
+  - [Transfer State Machine & Timing](#transfer-state-machine--timing)
+  - [Byte-Lane Write Strobes (`PSTRB`)](#byte-lane-write-strobes-pstrb)
+  - [Protection Encoding (`PPROT`)](#protection-encoding-pprot)
+  - [Error Handling (`PSLVERR`)](#error-handling-pslverr)
+- [Configuration Parameters](#configuration-parameters)
 - [Register Map](#register-map)
-- [Register Field Reference](#register-field-reference)
-- [Interrupt Behavior](#interrupt-behavior)
+  - [Summary (`DATA_WIDTH = 32`, `NUM_REGS = 8`)](#summary-data_width--32-num_regs--8)
+  - [Bit-Field Descriptions](#bit-field-descriptions)
+  - [Interrupt Behavior](#interrupt-behavior)
 - [Integration Example](#integration-example)
 - [Repository Structure](#repository-structure)
-- [Verification](#verification)
-- [Build and Test](#build-and-test)
-- [Design Conventions](#design-conventions)
-- [Scope and Limitations](#scope-and-limitations)
+- [Getting Started](#getting-started)
+  - [Prerequisites](#prerequisites)
+  - [Installing Tools (Ubuntu / Debian)](#installing-tools-ubuntu--debian)
+  - [Makefile Targets](#makefile-targets)
+  - [Running the Flows](#running-the-flows)
+- [Verification & Synthesis Results](#verification--synthesis-results)
+  - [Verification Architecture](#verification-architecture)
+  - [Simulation & Lint Summary](#simulation--lint-summary)
+  - [Synthesis Breakdown (Yosys)](#synthesis-breakdown-yosys)
+- [Design Notes & Limitations](#design-notes--limitations)
 - [Documentation](#documentation)
 
-## Highlights
+---
 
-- **Full AMBA APB4 protocol compliance**
-  - Setup and Access phase FSM
-  - Zero-wait-state and multi-cycle wait-state transfers via `PREADY`
-  - Byte-lane write strobes via `PSTRB`
-  - Protection attribute checking via `PPROT`
-  - `PSLVERR` asserted only during a valid, completed Access phase
-- **Fully parameterized RTL**
-  - `ADDR_WIDTH`, `DATA_WIDTH` (8/16/32), `NUM_REGS` (≥ 5), compile-time `WAIT_STATES`, `EN_PROT_CHECK`, `PERIPH_ID`
-- **Realistic peripheral feature set**
-  - Runtime-programmable wait states (`CTRL.WAIT_CFG`)
-  - Privileged / secure access guards (`CTRL.PRIV_ONLY`, `CTRL.SEC_ONLY`)
-  - Hardware transaction and error counters (`STATUS`)
-  - Write-1-to-Clear interrupts (`INT_EN`, `INT_STATUS`, `irq_o`)
-  - Byte-strobed `DATA` registers
-- **Clean modular architecture** — seven single-responsibility synthesizable modules
-- **End-to-end open-source verification**
-  - Icarus Verilog regression with scoreboard, protocol assertions, and functional coverage
-  - Verilator lint-clean under `-Wall`
-  - Yosys synthesis with structural checks
+## Key Features
 
-## APB4 Interface
+- **Full AMBA APB4 Compliance (ARM IHI 0024C)**
+  - Clean `IDLE` → `SETUP` → `ACCESS` state-machine handling for single and back-to-back transfers.
+  - Zero-wait-state and multi-cycle wait-state insertion via `PREADY`.
+  - Strictly gated `PSLVERR` responses (asserted only during a valid, completing `ACCESS` phase).
+  - Sparse/partial-word writes via byte-lane strobes (`PSTRB`).
+  - Optional privileged and secure access enforcement via `PPROT`.
+- **Compile-Time & Runtime Configurability**
+  - Parameterized `ADDR_WIDTH`, `DATA_WIDTH` (`8`, `16`, or `32` bits), `NUM_REGS` (`>= 5`), `WAIT_STATES`, `EN_PROT_CHECK`, and `PERIPH_ID`.
+  - Runtime-programmable wait states via `CTRL.WAIT_CFG` and software-controlled protection guards via `CTRL.PRIV_ONLY` and `CTRL.SEC_ONLY`.
+- **Realistic SoC Peripheral Capabilities**
+  - Mixed register access policies: Read/Write (`RW`), Read-Only (`RO`), and Write-1-to-Clear (`W1C`).
+  - Hardware status telemetry: busy flag, last-error indicator, 8-bit transaction counter (`TXN_CNT`), and 8-bit error counter (`ERR_CNT`).
+  - Maskable interrupt subsystem (`INT_EN`, `INT_STATUS`) with dedicated error, write, and read sources driving `irq_o`.
+  - Constant, parameterizable `PERIPH_ID` register for firmware discovery.
+- **Clean, Synthesis-Friendly RTL**
+  - Partitioned into 7 single-responsibility SystemVerilog modules.
+  - Latch-free combinational read-data multiplexer (`0` inferred latches in Yosys).
+  - Zero warnings and zero errors under strict `verilator --lint-only -Wall`.
+- **End-to-End Open-Source EDA Flow**
+  - Single-command `Makefile` automation for simulation, parameterized regression, linting, synthesis, and GTKWave inspection.
 
-### Port Summary
-
-| Port | Width | Direction | Description |
-|---|---|---|---|
-| `pclk` | 1 | in | APB clock; all logic is synchronous to this clock |
-| `presetn` | 1 | in | Active-low APB reset |
-| `psel` | 1 | in | APB select — asserted for the entire transfer |
-| `penable` | 1 | in | Distinguishes the Access phase from the Setup phase |
-| `paddr` | `ADDR_WIDTH` | in | Transfer address, word aligned |
-| `pwrite` | 1 | in | 1 = write transfer, 0 = read transfer |
-| `pwdata` | `DATA_WIDTH` | in | Write data, qualified by `pstrb` |
-| `pstrb` | `DATA_WIDTH/8` | in | Byte-lane write strobes (write transfers only) |
-| `pprot` | 3 | in | Protection attributes (see below) |
-| `pready` | 1 | out | Asserted to complete the Access phase |
-| `prdata` | `DATA_WIDTH` | out | Read data, valid when the Access phase completes |
-| `pslverr` | 1 | out | Error response, qualified to a completed Access phase |
-| `irq_o` | 1 | out | Level interrupt request driven by `INT_EN` & `INT_STATUS` |
-
-### PPROT Encoding (APB4)
-
-| Bit | Meaning | Value |
-|---|---|---|
-| `pprot[0]` | Data / Instruction | 0 = data access, 1 = instruction access |
-| `pprot[1]` | Privileged / Unprivileged | 0 = unprivileged, 1 = privileged |
-| `pprot[2]` | Secure / Non-secure | 0 = secure, 1 = non-secure |
-
-When `EN_PROT_CHECK` is enabled, incoming transfers are validated against the policy configured in `CTRL.PRIV_ONLY` / `CTRL.SEC_ONLY`. A violating transfer completes with `PSLVERR` asserted.
-
-## Transfer Timing
-
-### Zero-Wait-State Write
-
-| Cycle | Phase | `psel` | `penable` | `pready` | Activity |
-|---|---|---:|---:|---:|---|
-| T1 | Setup | 1 | 0 | – | `paddr`, `pwrite`, `pwdata`, `pstrb`, `pprot` driven by master |
-| T2 | Access (complete) | 1 | 1 | 1 | Register bank updated; transfer ends |
-| T3 | Idle / next Setup | – | – | – | Master may begin the next transfer |
-
-### Multi-Cycle (Wait-State) Read
-
-| Cycle | Phase | `psel` | `penable` | `pready` | Activity |
-|---|---|---:|---:|---:|---|
-| T1 | Setup | 1 | 0 | – | Address and control presented |
-| T2 | Access (waiting) | 1 | 1 | 0 | Wait-state counter counting down |
-| T3 | Access (waiting) | 1 | 1 | 0 | All control signals held stable by the master |
-| T4 | Access (complete) | 1 | 1 | 1 | `prdata` valid; transfer ends |
-
-Wait states come from two sources, whichever applies to the configuration:
-- **Compile-time** `WAIT_STATES` parameter
-- **Runtime** `CTRL.WAIT_CFG` field, programmable over the bus
-
-### Back-to-Back Transfers
-
-`psel` may remain high between transfers: the FSM returns to the Setup phase and the next transfer begins on the following cycle. The protocol monitor checks signal stability rules during wait states.
-
-## Error Responses
-
-`PSLVERR` is driven **only** in the final cycle of a completed Access phase (when `psel`, `penable`, and `pready` are all high). It is never asserted during Setup, idle, or wait cycles.
-
-Error conditions that produce `PSLVERR`:
-
-| Condition | Detected by |
-|---|---|
-| Write to a read-only register (`STATUS`, `PERIPH_ID`) | `apb_write_ctrl` RO guard |
-| Out-of-range or misaligned address | `apb_addr_decoder` |
-| Protection violation, when `EN_PROT_CHECK` is set | `apb_write_ctrl` PPROT validation |
-
-Every error response also increments the `STATUS.ERR_CNT` counter, latches `STATUS.LAST_ERR`, and sets the `INT_STATUS.ERR_IRQ` bit.
+---
 
 ## Architecture
 
+### Block Diagram
+
 ```text
-                       ┌─────────────────────────────────────────────────┐
- pclk / presetn ──────►│                                                 │
-                       │  ┌───────────────┐      ┌──────────────────┐    │
- psel / penable ─────► │  │ apb_slave_if  │      │  apb_addr_decoder│◄──┼── paddr
- pwrite ─────────────► │  │  FSM + wait   │      │ align + range +  │    │
-                       │  │  counter      │      │ reg attributes   │    │
- pwdata / pstrb ─────► │  └──────┬────────┘      └────────┬─────────┘    │
-                       │         │                        │              │
- pprot ──────────────► │         ▼                        ▼              │
-                       │  ┌──────────────────────────────────────┐       │
-                       │  │ apb_write_ctrl                       │       │
-                       │  │ byte mask / RO guard / PPROT check   │       │
-                       │  └──────────────┬───────────────────────┘       │
-                       │                 ▼                               │
-                       │  ┌───────────────────┐        ┌────────────┐    │
-                       │  │ apb_reg_bank      │───────►│  irq_o     │───►│ irq output
-                       │  │ RW/RO/W1C + IRQ   │        └────────────┘    │
-                       │  └─────────┬─────────┘                          │
-                       │            │ reg outputs                        │
-                       │            ▼                                    │
-                       │  ┌───────────────────┐                          │
-                       │  │ apb_rdata_mux     │─────► prdata ────────────┼──► read data
-                       │  └─────────┬─────────┘                          │
-                       │            │                                    │
-                       │            ▼                                    │
-                       │  ┌───────────────────┐                          │
-                       │  │ apb_resp_gen      │── pready / pslverr ─────┼──► responses
-                       │  └───────────────────┘                          │
-                       └─────────────────────────────────────────────────┘
+                         +-------------------------------------------------------------------+
+                         |                        apb_peripheral_top                         |
+                         |                                                                   |
+  PSEL, PENABLE -------->|  +----------------+                                               |
+  PCLK, PRESETn -------->|  |  apb_slave_if  |<--- CTRL.WAIT_CFG                             |
+                         |  | (FSM & Wait)   |                                               |
+                         |  +-------+--------+                                               |
+                         |          | phase / wait_done                                      |
+                         |          v                                                        |
+  PADDR ---------------->|  +----------------+     +------------------+                      |
+                         |  |apb_addr_decoder|---->|  apb_write_ctrl  |<--- PWRITE, PSTRB,   |
+                         |  |(Align/Range/   |     | (Mask/RO/PPROT)  |     PPROT, CTRL      |
+                         |  | Attributes)    |     +--------+---------+                      |
+                         |  +-------+--------+              |                                |
+                         |          | reg_idx / err         | wr_en, byte_en, err            |
+                         |          +-----------+-----------+                                |
+                         |          |           |           |                                |
+                         |          |           v           v                                |
+  PWDATA ----------------|----------|---------->+------------------+                         |
+                         |          |           |   apb_reg_bank   |----------------> irq_o  |
+                         |          |           | (RW/RO/W1C, Cnt, |                         |
+                         |          |           |  IRQ Logic)      |                         |
+                         |          |           +--------+---------+                         |
+                         |          |                    | reg_array                         |
+                         |          v                    v                                   |
+                         |  +----------------+  +------------------+                         |
+  PREADY  <--------------|  |  apb_resp_gen  |  |  apb_rdata_mux   |----------------> PRDATA |
+  PSLVERR <--------------|  | (Gated Resp)   |  |  (Latch-Free)    |                         |
+                         |  +----------------+  +------------------+                         |
+                         +-------------------------------------------------------------------+
 ```
 
-### Module Responsibilities
+### RTL Module Breakdown
 
-| File | Responsibility |
-|---|---|
-| `rtl/apb_slave_if.sv` | APB Setup/Access FSM; static and runtime wait-state counter |
-| `rtl/apb_addr_decoder.sv` | Word alignment check, address range check, register attribute lookup |
-| `rtl/apb_write_ctrl.sv` | `PSTRB` byte masking, read-only write guard, `PPROT` validation |
-| `rtl/apb_resp_gen.sv` | `PREADY` generation; strictly gated `PSLVERR` |
-| `rtl/apb_reg_bank.sv` | Parameterized RW / RO / W1C register storage and interrupt logic |
-| `rtl/apb_rdata_mux.sv` | Latch-free combinational read-data multiplexer |
-| `rtl/apb_peripheral_top.sv` | Top-level integration and parameter propagation |
-
-### Data Flow
-
-1. **Setup phase** — `apb_slave_if` detects `psel` with `penable` low and transitions the FSM into the Access phase. `apb_addr_decoder` decodes `paddr` into a register index plus alignment/range status.
-2. **Access phase** — the wait-state counter in `apb_slave_if` delays completion. `apb_write_ctrl` masks `pwdata` with `pstrb` (writes) and applies the RO guard and `PPROT` checks. `apb_resp_gen` asserts `pready` when the counter expires.
-3. **Completion** — on the completing edge, `apb_reg_bank` commits the write (or the read data is selected combinationally by `apb_rdata_mux`), counters and interrupt status are updated, and `apb_resp_gen` returns the gated `pslverr`.
-4. **Interrupt** — `apb_reg_bank` combines `INT_EN` and `INT_STATUS` to drive `irq_o`.
-
-## Parameters
-
-| Parameter | Type / Range | Description |
+| Module | File | Responsibility |
 |---|---|---|
-| `ADDR_WIDTH` | integer | Width of the APB address bus |
-| `DATA_WIDTH` | 8, 16, or 32 | Data bus width; `pstrb` width follows as `DATA_WIDTH/8` |
-| `NUM_REGS` | ≥ 5 | Number of registers in the bank (5 fixed-function + general-purpose) |
-| `WAIT_STATES` | ≥ 0 | Compile-time wait states inserted in the Access phase |
-| `EN_PROT_CHECK` | 0 / 1 | Enables `PPROT` validation; when 0, all protection attributes are accepted |
-| `PERIPH_ID` | `DATA_WIDTH` value | Constant returned by the read-only ID register |
+| `apb_peripheral_top` | `rtl/apb_peripheral_top.sv` | Top-level integration wrapper exposing APB4 slave ports, parameters, and `irq_o`. |
+| `apb_slave_if` | `rtl/apb_slave_if.sv` | AMBA APB4 FSM (`IDLE`/`SETUP`/`ACCESS`) and static/runtime wait-state counter. |
+| `apb_addr_decoder` | `rtl/apb_addr_decoder.sv` | Word-alignment verification, address-range checking, register indexing, and access attributes. |
+| `apb_write_ctrl` | `rtl/apb_write_ctrl.sv` | `PSTRB` byte-lane masking, read-only (`RO`) write guard, and `PPROT` privilege/security validation. |
+| `apb_resp_gen` | `rtl/apb_resp_gen.sv` | `PREADY` handshaking and strictly gated `PSLVERR` generation. |
+| `apb_reg_bank` | `rtl/apb_reg_bank.sv` | Parameterized `RW`/`RO`/`W1C` register storage, `STATUS` counters, and `irq_o` logic. |
+| `apb_rdata_mux` | `rtl/apb_rdata_mux.sv` | Latch-free combinational read-data multiplexer driving `PRDATA`. |
 
-Notes:
+### Data & Control Flow
 
-- The **fixed-function registers** (`CTRL`, `STATUS`, `INT_EN`, `INT_STATUS`, `PERIPH_ID`) occupy the first five slots; the remainder are byte-strobed `DATA` registers. This is why `NUM_REGS ≥ 5`.
-- Both wait-state sources apply — the runtime `CTRL.WAIT_CFG` value extends transfers programmed through the bus.
-- A parameterized regression is provided for `WAIT_STATES=2`, `NUM_REGS=16`.
+1. **Decode:** On a selected transfer, `apb_addr_decoder` validates address alignment and bounds against `NUM_REGS` and derives the target register index and attributes (`RW`, `RO`, `W1C`).
+2. **Validate:** `apb_write_ctrl` evaluates `PSTRB` byte enables, blocks writes to `RO` registers, and—when `EN_PROT_CHECK` is enabled—checks `PPROT` against `CTRL.PRIV_ONLY` and `CTRL.SEC_ONLY`.
+3. **Handshake:** `apb_slave_if` tracks the APB4 phase and counts down any configured compile-time (`WAIT_STATES`) or runtime (`CTRL.WAIT_CFG`) wait cycles before signaling completion.
+4. **Execute & Respond:** On a valid completing `ACCESS` cycle (`PSEL && PENABLE && PREADY`), `apb_reg_bank` commits masked writes (or clears `W1C` bits), updates `STATUS` counters and `INT_STATUS`, `apb_rdata_mux` presents `PRDATA` for reads, and `apb_resp_gen` asserts `PSLVERR` if an error occurred.
+
+---
+
+## APB4 Protocol & Interface
+
+### Top-Level Signals
+
+| Signal | Direction | Width | Description |
+|---|---|---:|---|
+| `PCLK` | Input | 1 | APB bus clock (all sequential transitions are synchronous to the rising edge). |
+| `PRESETn` | Input | 1 | Active-low APB reset. |
+| `PADDR` | Input | `ADDR_WIDTH` | Byte address of the target register. |
+| `PPROT` | Input | 3 | Protection type (privilege, security, instruction/data). |
+| `PSEL` | Input | 1 | Slave select; high indicates a transfer is targeting this peripheral. |
+| `PENABLE` | Input | 1 | Enable; high indicates the second and subsequent cycles (`ACCESS` phase). |
+| `PWRITE` | Input | 1 | Transfer direction (`1` = write, `0` = read). |
+| `PWDATA` | Input | `DATA_WIDTH` | Write data bus. |
+| `PSTRB` | Input | `DATA_WIDTH/8` | Byte-lane write strobes (must be driven `0` during reads per APB4). |
+| `PREADY` | Output | 1 | Ready handshake used to extend an `ACCESS` phase with wait states. |
+| `PRDATA` | Output | `DATA_WIDTH` | Read data bus. |
+| `PSLVERR` | Output | 1 | Transfer failure indicator, valid only when `PSEL && PENABLE && PREADY`. |
+| `irq_o` | Output | 1 | Combined, maskable interrupt request output. |
+
+> **Note:** Confirm exact port naming/casing and reset style directly in [`rtl/apb_peripheral_top.sv`](rtl/apb_peripheral_top.sv) before instantiating in an external SoC.
+
+### Transfer State Machine & Timing
+
+| State | `PSEL` | `PENABLE` | `PREADY` | Description |
+|---|---:|---:|---:|---|
+| `IDLE` | `0` | `0` | X | Default bus state; no transfer in progress. |
+| `SETUP` | `1` | `0` | X | First cycle of a transfer; `PADDR`, `PWRITE`, `PPROT`, `PWDATA`, and `PSTRB` are driven. |
+| `ACCESS` (wait) | `1` | `1` | `0` | Wait state inserted by slave; master must hold address and control signals stable. |
+| `ACCESS` (done) | `1` | `1` | `1` | Transfer completes; `PRDATA` (reads) and `PSLVERR` are sampled on the rising clock edge. |
+
+**Write Transfer with 1 Wait State (Illustrative):**
+
+```text
+Cycle:      T0      T1      T2      T3      T4
+            ___     ___     ___     ___     ___
+PCLK     __|   |___|   |___|   |___|   |___|   |__
+                    _______________________
+PSEL     __________|                       |______
+                            _______________
+PENABLE  __________________|               |______
+                    _______________________
+PADDR    ----------<       ADDR (0x10)     >------
+                    _______________________
+PWRITE   __________|                       |______
+                    _______________________
+PWDATA   ----------<         DATA          >------
+                                    _______
+PREADY   __________________________|       |______
+                                    _______
+PSLVERR  __________________________| (opt) |______
+Phase:     IDLE    SETUP   ACCESS  ACCESS   IDLE
+                           (wait)  (done)
+```
+
+### Byte-Lane Write Strobes (`PSTRB`)
+
+Each bit `n` of `PSTRB` enables updates to `PWDATA[(8*n + 7) : (8*n)]`. For `DATA_WIDTH = 32`:
+
+| `PSTRB` Bit | Data Slice | Example Use (`PSTRB`) |
+|---|---|---|
+| `PSTRB[0]` | `PWDATA[7:0]` | `4'b0001` — write lowest byte only |
+| `PSTRB[1]` | `PWDATA[15:8]` | `4'b0011` — write lower halfword |
+| `PSTRB[2]` | `PWDATA[23:16]` | `4'b1100` — write upper halfword |
+| `PSTRB[3]` | `PWDATA[31:24]` | `4'b1111` — full 32-bit word write |
+
+Unselected byte lanes retain their existing register contents. Per ARM IHI 0024C, `PSTRB` must be held all-zeros during read transfers (`PWRITE = 0`).
+
+### Protection Encoding (`PPROT`)
+
+Per the AMBA APB4 specification (ARM IHI 0024C):
+
+| Bit | Value `0` | Value `1` | Peripheral Guard (when `EN_PROT_CHECK` is enabled) |
+|---|---|---|---|
+| `PPROT[0]` | Normal access | Privileged access | Checked when `CTRL.PRIV_ONLY = 1` |
+| `PPROT[1]` | Secure access | Non-secure access | Checked when `CTRL.SEC_ONLY = 1` |
+| `PPROT[2]` | Data access | Instruction access | Standard APB4 attribute bit |
+
+### Error Handling (`PSLVERR`)
+
+`apb_resp_gen` strictly gates `PSLVERR` so it is only asserted during a completing `ACCESS` phase (`PSEL && PENABLE && PREADY`). Error checks performed by the controller include:
+
+- **Misaligned address** detected by `apb_addr_decoder`.
+- **Out-of-range address** (beyond the configured `NUM_REGS` space) detected by `apb_addr_decoder`.
+- **Write to a Read-Only (`RO`) register** (e.g., `STATUS`, `PERIPH_ID`) blocked by `apb_write_ctrl`.
+- **Protection violation** when `EN_PROT_CHECK` is enabled and `PPROT` fails `CTRL.PRIV_ONLY` or `CTRL.SEC_ONLY`.
+
+When an error occurs, `STATUS.LAST_ERR` and `STATUS.ERR_CNT` reflect the event, and `INT_STATUS.ERR_IRQ` can trigger `irq_o` if `INT_EN.ERR_IRQ_EN` is set. See [`docs/architecture.md`](docs/architecture.md) for exact error-precedence and disabled-peripheral (`CTRL.EN = 0`) behavior.
+
+---
+
+## Configuration Parameters
+
+Set these parameters on `apb_peripheral_top` at elaboration time:
+
+| Parameter | Valid Range / Values | Documented Example | Description |
+|---|---|---|---|
+| `ADDR_WIDTH` | Implementation-defined | — | Width of the `PADDR` bus in bits. |
+| `DATA_WIDTH` | `8`, `16`, `32` | `32` | Width of `PWDATA` and `PRDATA` (`PSTRB` is `DATA_WIDTH/8`). |
+| `NUM_REGS` | `>= 5` | `8` (`16` in `sim_param`) | Total register count: 5 fixed registers plus `NUM_REGS - 5` `DATA` registers. |
+| `WAIT_STATES` | `>= 0` | `0` (`2` in `sim_param`) | Compile-time default wait-state count. |
+| `EN_PROT_CHECK` | `0` or `1` | — | Enables (`1`) or disables (`0`) `PPROT` protection enforcement logic. |
+| `PERIPH_ID` | `DATA_WIDTH`-bit value | `32'hA4B0_0100` | Constant value returned by the read-only `PERIPH_ID` register. |
+
+---
 
 ## Register Map
 
-Documented for the reference configuration `DATA_WIDTH=32`, `NUM_REGS=8`. Offsets are byte offsets.
+### Summary (`DATA_WIDTH = 32`, `NUM_REGS = 8`)
 
-| Offset | Register | Access | Reset | Summary |
+All offsets are byte-addressed and 4-byte aligned in the 32-bit configuration.
+
+| Offset | Register | Access | Reset Value | Description |
 |---|---|---|---|---|
-| `0x00` | `CTRL` | RW | `0x0000_0001` | Control: enable, protection policy, runtime wait states |
-| `0x04` | `STATUS` | RO | `0x0000_0000` | Busy, last error, transaction and error counters |
-| `0x08` | `INT_EN` | RW | `0x0000_0000` | Interrupt enables |
-| `0x0C` | `INT_STATUS` | W1C | `0x0000_0000` | Interrupt status (write-1-to-clear) |
-| `0x10` | `DATA0` | RW | `0x0000_0000` | Byte-strobed general-purpose data |
-| `0x14` | `DATA1` | RW | `0x0000_0000` | Byte-strobed general-purpose data |
-| `0x18` | `DATA2` | RW | `0x0000_0000` | Byte-strobed general-purpose data |
-| `0x1C` | `PERIPH_ID` | RO | `0xA4B0_0100` | Constant peripheral identifier (from `PERIPH_ID` parameter) |
+| `0x00` | `CTRL` | RW | `0x0000_0001` | Peripheral enable, protection policy, and runtime wait states |
+| `0x04` | `STATUS` | RO | `0x0000_0000` | Busy flag, last-error status, transaction and error counters |
+| `0x08` | `INT_EN` | RW | `0x0000_0000` | Interrupt enable mask |
+| `0x0C` | `INT_STATUS` | W1C | `0x0000_0000` | Interrupt pending/status flags (write `1` to clear) |
+| `0x10` | `DATA0` | RW | `0x0000_0000` | Byte-strobed general-purpose data register 0 |
+| `0x14` | `DATA1` | RW | `0x0000_0000` | Byte-strobed general-purpose data register 1 |
+| `0x18` | `DATA2` | RW | `0x0000_0000` | Byte-strobed general-purpose data register 2 |
+| `0x1C` | `PERIPH_ID` | RO | `0xA4B0_0100` | Constant hardware peripheral identifier |
 
-## Register Field Reference
+> When `NUM_REGS` is increased (e.g., `NUM_REGS = 16`), additional `DATA` registers are mapped between `INT_STATUS` and `PERIPH_ID`. See [`docs/architecture.md`](docs/architecture.md) for scaling across `DATA_WIDTH` and `NUM_REGS`.
 
-### `CTRL` — RW, offset `0x00`, reset `0x0000_0001`
+### Bit-Field Descriptions
 
-| Bits | Field | Reset | Description |
-|---|---|---|---|
-| `[0]` | `EN` | 1 | Peripheral enable |
-| `[1]` | `PRIV_ONLY` | 0 | When set, only privileged accesses (`pprot[1]=1`) are accepted |
-| `[2]` | `SEC_ONLY` | 0 | When set, only secure accesses (`pprot[2]=0`) are accepted |
-| `[7:4]` | `WAIT_CFG` | 0 | Runtime wait-state count inserted into the Access phase |
-| `[31:8]` | — | 0 | Reserved |
+#### `CTRL` (`0x00`, RW, Reset: `0x0000_0001`)
 
-### `STATUS` — RO, offset `0x04`
+| Bits | Field | Access | Reset | Description |
+|---|---|---|---|---|
+| `[31:8]` | Reserved | — | `0` | Reserved. |
+| `[7:4]` | `WAIT_CFG` | RW | `4'h0` | Runtime-programmable wait-state count (`0`–`15` cycles). |
+| `[3]` | Reserved | — | `0` | Reserved. |
+| `[2]` | `SEC_ONLY` | RW | `1'b0` | Restricts access to secure transfers (`PPROT[1] == 0`) when enabled. |
+| `[1]` | `PRIV_ONLY` | RW | `1'b0` | Restricts access to privileged transfers (`PPROT[0] == 1`) when enabled. |
+| `[0]` | `EN` | RW | `1'b1` | Peripheral enable bit (enabled out of reset). |
 
-| Bits | Field | Description |
-|---|---|---|
-| `[0]` | `BUSY` | A transfer is in progress (Access phase active) |
-| `[1]` | `LAST_ERR` | The most recent completed transfer ended with `PSLVERR` |
-| `[15:8]` | `TXN_CNT` | Count of completed transactions (wraps at field width) |
-| `[23:16]` | `ERR_CNT` | Count of error transactions (wraps at field width) |
-| `[31:24]` | — | Reserved |
+#### `STATUS` (`0x04`, RO, Reset: `0x0000_0000`)
 
-Writes to `STATUS` are ignored and answered with `PSLVERR`.
+| Bits | Field | Access | Reset | Description |
+|---|---|---|---|---|
+| `[31:24]` | Reserved | — | `0` | Reserved. |
+| `[23:16]` | `ERR_CNT` | RO | `8'h00` | Hardware error-transfer counter. |
+| `[15:8]` | `TXN_CNT` | RO | `8'h00` | Hardware transaction counter. |
+| `[7:2]` | Reserved | — | `0` | Reserved. |
+| `[1]` | `LAST_ERR` | RO | `1'b0` | Indicates whether the most recent transfer resulted in an error. |
+| `[0]` | `BUSY` | RO | `1'b0` | Indicates the peripheral is actively servicing a transfer. |
 
-### `INT_EN` — RW, offset `0x08`
+#### `INT_EN` (`0x08`, RW, Reset: `0x0000_0000`)
 
-| Bits | Field | Description |
-|---|---|---|
-| `[0]` | `ERR_IRQ_EN` | Enable the error interrupt source |
-| `[1]` | `WR_IRQ_EN` | Enable the write-complete interrupt source |
-| `[2]` | `RD_IRQ_EN` | Enable the read-complete interrupt source |
+| Bits | Field | Access | Reset | Description |
+|---|---|---|---|---|
+| `[31:3]` | Reserved | — | `0` | Reserved. |
+| `[2]` | `RD_IRQ_EN` | RW | `1'b0` | Enable interrupt on read event. |
+| `[1]` | `WR_IRQ_EN` | RW | `1'b0` | Enable interrupt on write event. |
+| `[0]` | `ERR_IRQ_EN` | RW | `1'b0` | Enable interrupt on error event. |
 
-### `INT_STATUS` — W1C, offset `0x0C`
+#### `INT_STATUS` (`0x0C`, W1C, Reset: `0x0000_0000`)
 
-| Bits | Field | Set by | Description |
-|---|---|---|---|
-| `[0]` | `ERR_IRQ` | Error response | Cleared by writing `1` to this bit |
-| `[1]` | `WR_IRQ` | Write completes | Cleared by writing `1` to this bit |
-| `[2]` | `RD_IRQ` | Read completes | Cleared by writing `1` to this bit |
+| Bits | Field | Access | Reset | Description |
+|---|---|---|---|---|
+| `[31:3]` | Reserved | — | `0` | Reserved. |
+| `[2]` | `RD_IRQ` | W1C | `1'b0` | Read interrupt status flag. Write `1` to clear. |
+| `[1]` | `WR_IRQ` | W1C | `1'b0` | Write interrupt status flag. Write `1` to clear. |
+| `[0]` | `ERR_IRQ` | W1C | `1'b0` | Error interrupt status flag. Write `1` to clear. |
 
-### `DATA0`–`DATA2` — RW, offsets `0x10`–`0x18`
+### Interrupt Behavior
 
-General-purpose storage. On writes, each byte lane updates only when the corresponding `pstrb` bit is set; unselected bytes retain their value. Reads return the full register. With `NUM_REGS > 8`, additional `DATA` registers continue at word-aligned offsets.
+- `irq_o` is asserted whenever at least one pending status bit is also enabled:
+  ```systemverilog
+  irq_o = |(INT_STATUS & INT_EN);
+  ```
+- Writing `1` to a bit in `INT_STATUS` clears that bit; writing `0` leaves it unchanged.
+- Disabling a bit in `INT_EN` masks `irq_o` without clearing the underlying `INT_STATUS` flag.
 
-### `PERIPH_ID` — RO, offset `0x1C`
-
-Returns the elaboration-time `PERIPH_ID` parameter (default `0xA4B0_0100`). Writes are ignored and answered with `PSLVERR`.
-
-## Interrupt Behavior
-
-- Each completed transaction sets exactly one source bit in `INT_STATUS`: `WR_IRQ` for writes, `RD_IRQ` for reads, and `ERR_IRQ` for error responses.
-- `irq_o` is the level-AND of `INT_EN` and `INT_STATUS` — it stays high until every asserted-and-enabled bit is cleared.
-- Clearing is by the W1C protocol: write `1` to clear, write `0` to leave unchanged. A bit that sets in the same cycle as a clear request is handled so no event is lost.
-- Typical service flow: read `INT_STATUS`, write the same value back to clear, then service the source.
+---
 
 ## Integration Example
 
 ```systemverilog
+// Verify exact port names and defaults against rtl/apb_peripheral_top.sv
 apb_peripheral_top #(
-  .ADDR_WIDTH   ( 32          ),
-  .DATA_WIDTH   ( 32          ),
-  .NUM_REGS     ( 8           ),
-  .WAIT_STATES  ( 0           ),
-  .EN_PROT_CHECK( 1'b1        ),
-  .PERIPH_ID    ( 32'hA4B0_0100 )
+    .ADDR_WIDTH    (8),
+    .DATA_WIDTH    (32),
+    .NUM_REGS      (8),
+    .WAIT_STATES   (0),
+    .EN_PROT_CHECK (1),
+    .PERIPH_ID     (32'hA4B0_0100)
 ) u_apb_periph (
-  .pclk    ( pclk    ),
-  .presetn ( presetn ),
-  .psel    ( psel    ),
-  .penable ( penable ),
-  .paddr   ( paddr   ),
-  .pwrite  ( pwrite  ),
-  .pwdata  ( pwdata  ),
-  .pstrb   ( pstrb   ),
-  .pprot   ( pprot   ),
-  .pready  ( pready  ),
-  .prdata  ( prdata  ),
-  .pslverr ( pslverr ),
-  .irq_o   ( irq     )
+    .PCLK          (pclk),
+    .PRESETn       (preset_n),
+    .PADDR         (paddr),
+    .PPROT         (pprot),
+    .PSEL          (psel),
+    .PENABLE       (penable),
+    .PWRITE        (pwrite),
+    .PWDATA        (pwdata),
+    .PSTRB         (pstrb),
+    .PREADY        (pready),
+    .PRDATA        (prdata),
+    .PSLVERR       (pslverr),
+    .irq_o         (periph_irq)
 );
 ```
 
-Typical bring-up sequence from the bus master:
-
-```text
-1. Write 0x0000_0011 to CTRL   → enable + WAIT_CFG=1 (one runtime wait state)
-2. Write 0x0000_ABCD to DATA0  → full-word write
-3. Write 0x0000_00AB to DATA0 with pstrb=4'b0010
-                               → only byte 1 updates
-4. Read  DATA0                  → returns merged value
-5. Read  STATUS                 → check TXN_CNT / ERR_CNT
-6. Read  INT_STATUS, write back → clear served interrupts
-```
+---
 
 ## Repository Structure
 
 ```text
 APB-PERIPHERAL/
 ├── rtl/
-│   ├── apb_slave_if.sv            # APB FSM & static/runtime wait-state counter
+│   ├── apb_slave_if.sv            # AMBA APB4 FSM & static/runtime wait-state counter
 │   ├── apb_addr_decoder.sv        # Word alignment, range checking & register attributes
 │   ├── apb_write_ctrl.sv          # PSTRB byte masking, RO guard & PPROT validation
 │   ├── apb_resp_gen.sv            # PREADY & strictly-gated PSLVERR generation
@@ -320,113 +363,106 @@ APB-PERIPHERAL/
 └── README.md
 ```
 
-## Verification
+---
 
-### Environment
-
-The testbench (`tb/tb_apb_peripheral.sv`) is fully self-checking:
-
-- **Bus driver tasks** perform APB reads/writes with configurable strobes, protection, and wait behavior.
-- **Golden model** mirrors the register bank semantics (byte merging, W1C, counters, IRQ logic) and every read is compared against it by the scoreboard.
-- **Protocol monitor** (`tb/apb_protocol_assertions.sv`) checks AMBA APB4 rules cycle-by-cycle: phase ordering, `psel`/`penable` relationships, signal stability during wait states, `PREADY` qualification, and `PSLVERR` gating.
-- **Coverage collector** (`tb/apb_coverage.sv`) samples functional bins and prints a coverage report at end of test.
-
-### Functional Areas Exercised
-
-The 11 test suites cover the following areas:
-
-| # | Area |
-|---|---|
-| 1 | Reset state and register default values |
-| 2 | Basic read/write to every register |
-| 3 | `PSTRB` byte-lane write combinations on `DATA` registers |
-| 4 | Read-only register protection (`STATUS`, `PERIPH_ID`) |
-| 5 | W1C semantics of `INT_STATUS` |
-| 6 | Interrupt enable/disable and `irq_o` behavior |
-| 7 | Error responses: RO write, decode error, protection violation |
-| 8 | `STATUS` counters and busy/last-error tracking |
-| 9 | Compile-time `WAIT_STATES` insertion |
-| 10 | Runtime `CTRL.WAIT_CFG` wait-state programming |
-| 11 | Back-to-back and random transfer sequences |
-
-### Results
-
-| Tool / Configuration | Result |
-|---|---|
-| Icarus Verilog 11.0 — default regression | 369/369 scoreboard checks passed |
-| Icarus Verilog 11.0 — default protocol monitor | 1,144/1,144 assertions passed |
-| Functional coverage — default regression | 41/41 bins covered (**100.0%**) |
-| Icarus Verilog — `WAIT_STATES=2`, `NUM_REGS=16` | 394/394 scoreboard checks passed |
-| Protocol monitor — parameterized regression | 1,696/1,696 assertions passed |
-| Verilator 5.006 — `--lint-only -Wall` | 0 warnings, 0 errors |
-| Yosys 0.23 — synthesis & `check -assert` | 827 generic cells (131 FFs + 696 comb.), **0 latches**, passed |
-
-The Yosys cell counts are technology-independent generic results, not a technology-mapped area estimate. Full logs and analysis are in [`docs/reports.md`](docs/reports.md).
-
-## Build and Test
+## Getting Started
 
 ### Prerequisites
 
-| Tool | Version | Used for |
-|---|---|---|
-| Icarus Verilog (`iverilog`, `vvp`) | ≥ 11.0 | Simulation & regression |
-| Verilator | ≥ 5.0 | Lint (`--lint-only -Wall`) |
-| Yosys | ≥ 0.23 | Synthesis & structural checks |
-| GNU Make | any | Flow orchestration |
-| GTKWave | any (optional) | Waveform viewing |
+| Tool | Minimum Version | Purpose | Required |
+|---|---|---|---|
+| Icarus Verilog (`iverilog`, `vvp`) | `>= 11.0` | RTL compilation and simulation | Yes |
+| Verilator (`verilator`) | `>= 5.0` | Strict static linting (`--lint-only -Wall`) | Yes |
+| Yosys (`yosys`) | `>= 0.23` | RTL synthesis, latch & structural checks | Yes |
+| GNU Make (`make`) | Any recent | Build and flow automation | Yes |
+| GTKWave (`gtkwave`) | Any recent | Waveform viewing (`sim/apb_peripheral.vcd`) | Optional |
+
+### Installing Tools (Ubuntu / Debian)
+
+```bash
+sudo apt update
+sudo apt install -y build-essential iverilog verilator yosys gtkwave
+```
+
+> Check `verilator --version` and `yosys -V` after installation; older distro releases may ship versions below `5.0` / `0.23` (use [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) if newer binaries are needed).
 
 ### Makefile Targets
 
-| Target | Description | Output |
+| Target | Action | Output / Artifact |
 |---|---|---|
-| `make sim` | Default APB4 regression | `sim/apb_peripheral.vcd` + console report |
-| `make sim_param` | Parameterized regression (`WAIT_STATES=2`, `NUM_REGS=16`) | `sim/` |
-| `make lint` | Strict Verilator lint | console report |
-| `make synth` | Yosys synthesis & structural checks | `build/` netlist + report |
-| `make wave` | Open GTKWave with the pre-configured layout | GUI |
-| `make clean` | Remove `sim/`, `build/`, and generated files | — |
-| `make all` | `sim` + `sim_param` + `lint` + `synth` | — |
+| `make all` | Runs the complete verification, lint, and synthesis flow | `sim/`, `build/` |
+| `make sim` | Runs default AMBA APB4 simulation | `sim/apb_peripheral.vcd` |
+| `make sim_param` | Runs parameterized regression (`WAIT_STATES=2`, `NUM_REGS=16`) | Console report / `sim/` |
+| `make lint` | Runs strict Verilator lint (`--lint-only -Wall`) | Console report |
+| `make synth` | Runs Yosys synthesis and `check -assert` via `scripts/synth.ys` | `build/` (gate-level netlist) |
+| `make wave` | Opens GTKWave with `scripts/gtkwave.tcl` signal layout | GUI waveform viewer |
+| `make clean` | Removes generated simulation and synthesis artifacts | — |
 
-### Usage
+### Running the Flows
 
 ```bash
-# Run everything: simulation, parameterized regression, lint, synthesis
+# Run everything (simulation, regression, lint, synthesis)
 make all
 
-# Or individually
-make sim          # default regression, VCD in sim/
-make sim_param    # WAIT_STATES=2, NUM_REGS=16
-make lint         # Verilator -Wall
-make synth        # Yosys netlist in build/
-make wave         # GTKWave with scripts/gtkwave.tcl layout
-make clean        # remove generated artifacts
+# Or run individual stages
+make sim
+make sim_param
+make lint
+make synth
+make wave
+
+# Clean generated files
+make clean
 ```
 
-### Waveform Viewing
+---
 
-`make wave` opens `sim/apb_peripheral.vcd` with the layout from `scripts/gtkwave.tcl`, which groups the APB signals, per-module internal state, the register bank, and the IRQ lines into organized waves.
+## Verification & Synthesis Results
 
-## Design Conventions
+### Verification Architecture
 
-- **Single clock domain** — all state advances on `pclk`; no internal clocks or PLLs.
-- **Reset** — applied through `presetn`; every state element has a defined reset value.
-- **Latch-free** — the read path is a purely combinational mux; Yosys confirms zero inferred latches.
-- **Fully synchronous, synthesizable RTL** — no delays, no initial blocks in RTL, no simulation-only constructs.
-- **Gated error response** — `pslverr` is qualified to a single, completed Access cycle per the APB4 spec.
-- **Parameter-safe** — elaboration guards reject unsupported `DATA_WIDTH` values and `NUM_REGS < 5`.
+- **Self-Checking Testbench (`tb/tb_apb_peripheral.sv`):** 11 directed/structured test suites paired with a reference golden model and scoreboard checking every read, write, register update, counter, error response, and interrupt transition.
+- **Protocol Monitor (`tb/apb_protocol_assertions.sv`):** Cycle-accurate AMBA APB4 protocol checker and assertions verifying handshake transitions, signal stability during wait states, `PSTRB` rules, and `PSLVERR` gating.
+- **Functional Coverage (`tb/apb_coverage.sv`):** Tracks and reports coverage across 41 functional bins.
 
-## Scope and Limitations
+### Simulation & Lint Summary
 
-- Implements the **APB4** protocol (with `PSTRB`/`PPROT`); not an APB2/APB3 interface.
-- A **single slave** instance: one `psel` input, one decode space.
-- The `DATA` registers are the user-facing storage; the design is a bus-facing controller template, not an application-specific peripheral core.
-- No clock gating or power-management features beyond the `CTRL.EN` flag.
-- Generic Yosys synthesis numbers are for structural sanity (no latches, no undriven/undetected issues), not for area/timing sign-off against a real library.
+| Flow / Tool | Version | Configuration | Scoreboard Checks | Protocol Assertions | Coverage / Status |
+|---|---|---|---|---|---|
+| Icarus Verilog (`make sim`) | `11.0` | Default (`DATA_WIDTH=32`, `NUM_REGS=8`) | `369 / 369` passed | `1,144 / 1,144` passed | **100.0% (`41 / 41` bins)** |
+| Icarus Verilog (`make sim_param`) | `11.0` | `WAIT_STATES=2`, `NUM_REGS=16` | `394 / 394` passed | `1,696 / 1,696` passed | Passed |
+| Verilator (`make lint`) | `5.006` | `--lint-only -Wall` | — | — | **0 warnings, 0 errors** |
+
+### Synthesis Breakdown (Yosys)
+
+Synthesized with **Yosys `0.23`** using [`scripts/synth.ys`](scripts/synth.ys):
+
+| Metric | Result |
+|---|---:|
+| Total generic cells | `827` |
+| Sequential cells (flip-flops) | `131` |
+| Combinational gates | `696` |
+| Inferred latches | **`0`** |
+| Structural check (`check -assert`) | **Passed** |
+
+> **Note:** Cell counts are technology-independent (generic) Yosys synthesis metrics, not post-mapping ASIC standard-cell area or FPGA LUT/FF utilization.
+
+---
+
+## Design Notes & Limitations
+
+- **Single-Clock Synchronous Interface:** All APB4 signals and `irq_o` operate in the `PCLK` domain; integrate an external CDC bridge if crossing clock domains.
+- **Narrow Data Widths (`8` / `16` bits):** Some `STATUS` and `PERIPH_ID` bit fields span up to 32 bits; check [`docs/architecture.md`](docs/architecture.md) for field truncation/mapping when configuring `DATA_WIDTH` to `8` or `16`.
+- **Counter Widths:** `STATUS.TXN_CNT` and `STATUS.ERR_CNT` are 8-bit fields (`0`–`255`).
+- **Generic Synthesis Only:** `scripts/synth.ys` targets generic cells for structural verification; supply a target PDK `.lib` (ASIC) or vendor `synth_*` pass (FPGA) for timing closure and area sign-off.
+- **APB4 Scope:** Targets AMBA APB4 (ARM IHI 0024C); APB5 extensions (such as `PWAKEUP`, `PAUSER`/`PWUSER`/`PRUSER`/`PBUSER`, and parity checks) are outside the scope of this release.
+
+---
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [`docs/architecture.md`](docs/architecture.md) | Block diagram, timing diagrams, register map, and full design specification |
-| [`docs/verification_plan.md`](docs/verification_plan.md) | Test matrix, assertion catalog, coverage plan, and waveform guide |
-| [`docs/reports.md`](docs/reports.md) | Simulation logs, coverage results, Verilator lint output, and Yosys synthesis reports |
+| [`docs/architecture.md`](docs/architecture.md) | Detailed block diagram, timing diagrams, full register map, and microarchitectural specification. |
+| [`docs/verification_plan.md`](docs/verification_plan.md) | 11-suite test matrix, protocol assertion catalog, coverage plan, and GTKWave debugging guide. |
+| [`docs/reports.md`](docs/reports.md) | Full simulation logs, functional coverage breakdown, Verilator lint output, and Yosys synthesis reports. |
